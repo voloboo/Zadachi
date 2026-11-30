@@ -60,6 +60,17 @@ header{padding:14px 2px 0}
 .chip small{font-weight:800;opacity:.55;margin-left:4px}
 .chip.on{background:var(--ink);color:var(--paper)}
 .chip.on small{opacity:.8}
+.subchips{padding-top:0;margin-top:-4px}
+.subchips .chip{padding:5px 12px;font-size:14px;border-style:dashed}
+.subchips .chip.on{border-style:solid;background:var(--warm);color:#1A1446;border-color:var(--line)}
+.lblock+.lblock{border-top:2px dashed var(--soft)}
+.lblock .listrow{gap:10px}
+.lblock .listrow span{flex:1}
+.lblock .tog{color:var(--accent);font-size:14px;font-weight:700}
+.subrow{display:flex;justify-content:space-between;align-items:center;padding:8px 16px 8px 34px;font-weight:600;font-size:15px}
+.subrow .x{color:var(--hot);font-size:14px;font-weight:700}
+.addsub{display:flex;gap:8px;padding:6px 16px 12px 34px}
+.addsub input{flex:1;border:0;outline:0;background:var(--soft);border-radius:10px;padding:7px 10px;font-weight:600;font-size:15px}
 .tabs{display:flex;gap:20px;margin:4px 2px 6px;overflow-x:auto;scrollbar-width:none}
 .tabs button{position:relative;padding:6px 0 10px;font:700 15px var(--display);color:var(--sub);white-space:nowrap}
 .tabs button.on{color:var(--ink)}
@@ -154,6 +165,7 @@ header{padding:14px 2px 0}
     <input id="q" type="search" placeholder="Найти задачу">
   </div>
   <div class="chips" id="chips"></div>
+  <div class="chips subchips" id="subchips"></div>
   <div class="tabs" id="seg">
     <button data-f="active" class="on">В работе</button>
     <button data-f="today">Сегодня</button>
@@ -182,6 +194,7 @@ header{padding:14px 2px 0}
     <div class="frow"><span>Срок</span><input type="date" id="fDate"></div>
     <div class="frow"><span>Время</span><input type="time" id="fTime"></div>
     <div class="frow"><span>Список</span><select id="fList"></select></div>
+    <div class="frow" id="rowSub"><span>Раздел</span><select id="fSub"></select></div>
     <div class="frow"><span>Приоритет</span>
       <div class="prisel" id="fPri"><button data-p="0">—</button><button data-p="1">!</button><button data-p="2">!!</button><button data-p="3">!!!</button></div>
     </div>
@@ -193,7 +206,7 @@ header{padding:14px 2px 0}
   <div class="grab"></div>
   <div class="sheet-head"><span style="width:60px"></span><b>Списки</b><button class="save" data-close>Готово</button></div>
   <div class="form" id="listsBox"></div>
-  <div class="hint">Удаление списка переносит его задачи во «Входящие».</div>
+  <div class="hint">Нажмите «Разделы», чтобы разбить список на части. Задачи из удалённого списка переносятся в первый список.</div>
 </div>
 
 <div class="toast" id="toast"><span id="toastMsg"></span><button id="undo">Отменить</button></div>
@@ -204,15 +217,44 @@ const KEY = 'todo-app-v1';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 let mem = null;
+const homeSubs = () => ['Уборка', 'Еда', 'Покупки', 'Фикс'].map(n => ({ id: uid(), name: n }));
 function load() {
   try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && d.tasks) return d; } catch (e) {}
-  return mem || { lists: [{ id: 'inbox', name: 'Входящие' }, { id: uid(), name: 'Работа' }, { id: uid(), name: 'Дом' }], tasks: [] };
+  return mem || { v: 3, lists: [
+    { id: uid(), name: 'Работа' },
+    { id: uid(), name: 'Дом', subs: homeSubs() },
+    { id: uid(), name: '3D принтер' },
+    { id: uid(), name: 'Идеи' },
+    { id: uid(), name: 'Разное' }], tasks: [] };
 }
 let S = load();
+// перенос со старой версии: убираем «Входящие», добавляем «Идеи»
+if (!S.v) {
+  const others = S.lists.filter(l => l.id !== 'inbox');
+  if (!others.length) others.push({ id: uid(), name: 'Работа' });
+  if (!others.some(l => l.name === 'Идеи')) others.push({ id: uid(), name: 'Идеи' });
+  S.tasks.forEach(t => { if (!others.some(l => l.id === t.list)) t.list = others[0].id; });
+  S.lists = others; S.v = 2;
+}
+// v3: «3D принтер» и «Разное», задачи из «Дом» → «3D принтер», разделы в «Дом»
+if (S.v === 2) {
+  const byName = n => S.lists.find(l => l.name === n);
+  let home = byName('Дом');
+  if (!home) S.lists.push(home = { id: uid(), name: 'Дом' });
+  let printer = byName('3D принтер');
+  if (!printer) S.lists.splice(S.lists.indexOf(home) + 1, 0, printer = { id: uid(), name: '3D принтер' });
+  if (!byName('Разное')) S.lists.push({ id: uid(), name: 'Разное' });
+  S.tasks.forEach(t => { if (t.list === home.id) { t.list = printer.id; delete t.sub; } });
+  home.subs = homeSubs();
+  S.v = 3;
+}
 function save() { mem = S; try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }
 save();
 
-let view = { list: 'all', filter: 'active', q: '' };
+let view = { list: 'all', sub: 'all', filter: 'active', q: '' };
+let openList = null;
+const subsOf = id => (S.lists.find(l => l.id === id) || {}).subs || [];
+const subName = (lid, sid) => (subsOf(lid).find(x => x.id === sid) || {}).name;
 let editing = null, pri = 0, undoData = null, toastT;
 
 const pad = n => String(n).padStart(2, '0');
@@ -234,6 +276,7 @@ function visible() {
   const today = todayStr(), q = view.q.trim().toLowerCase();
   return S.tasks.filter(t => {
     if (view.list !== 'all' && t.list !== view.list) return false;
+    if (view.list !== 'all' && view.sub !== 'all' && t.sub !== view.sub) return false;
     if (view.filter === 'active' && t.done) return false;
     if (view.filter === 'done' && !t.done) return false;
     if (view.filter === 'today' && (t.done || !t.date || t.date > today)) return false;
@@ -254,13 +297,20 @@ function render() {
     const n = S.tasks.filter(t => !t.done && (l.id === 'all' || t.list === l.id)).length;
     return `<button class="chip ${view.list === l.id ? 'on' : ''}" data-l="${l.id}">${esc(l.name)}${n ? `<small>${n}</small>` : ''}</button>`;
   }).join('');
+  const subs = view.list === 'all' ? [] : subsOf(view.list);
+  if (view.sub !== 'all' && !subs.some(x => x.id === view.sub)) view.sub = 'all';
+  $('#subchips').style.display = subs.length ? '' : 'none';
+  $('#subchips').innerHTML = subs.length ? [{ id: 'all', name: 'Все разделы' }, ...subs].map(x => {
+    const n = S.tasks.filter(t => !t.done && t.list === view.list && (x.id === 'all' || t.sub === x.id)).length;
+    return `<button class="chip ${view.sub === x.id ? 'on' : ''}" data-s="${x.id}">${esc(x.name)}${n ? `<small>${n}</small>` : ''}</button>`;
+  }).join('') : '';
   document.querySelectorAll('#seg button').forEach(b => b.classList.toggle('on', b.dataset.f === view.filter));
   const now = new Date();
   $('#dNum').textContent = now.getDate();
   $('#dMonth').textContent = now.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' }).replace(/^\d+\s*/, '');
   $('#dWd').textContent = now.toLocaleDateString('ru-RU', { weekday: 'long' });
-  $('#hTitle').textContent = view.list === 'all' ? 'Все списки' : listName(view.list);
-  const scope = S.tasks.filter(t => view.list === 'all' || t.list === view.list);
+  $('#hTitle').textContent = view.list === 'all' ? 'Все списки' : listName(view.list) + (view.sub !== 'all' && subName(view.list, view.sub) ? ' › ' + subName(view.list, view.sub) : '');
+  const scope = S.tasks.filter(t => view.list === 'all' || (t.list === view.list && (view.sub === 'all' || t.sub === view.sub)));
   const left = scope.filter(t => !t.done).length, doneN = scope.length - left;
   const bar = $('#bar');
   if (!scope.length) { bar.className = 'bar'; bar.innerHTML = ''; bar.style.display = 'none'; }
@@ -297,7 +347,7 @@ function render() {
           <div class="body">
             ${t.pri ? `<span class="pri p${t.pri}">${'!'.repeat(t.pri)}</span>` : ''}<span class="title">${esc(t.title)}</span>
             ${t.note ? `<div class="note">${esc(t.note)}</div>` : ''}
-            <div class="meta">${fmtDate(t)}${view.list === 'all' && t.list !== 'inbox' ? `<span>${esc(listName(t.list))}</span>` : ''}</div>
+            <div class="meta">${fmtDate(t)}${view.list === 'all' && S.lists.length > 1 ? `<span>${esc(listName(t.list))}${subName(t.list, t.sub) ? ' › ' + esc(subName(t.list, t.sub)) : ''}</span>` : ''}${view.list !== 'all' && view.sub === 'all' && subName(t.list, t.sub) ? `<span>${esc(subName(t.list, t.sub))}</span>` : ''}</div>
           </div>
         </div>
       </div>`).join('')}</div>`).join('');
@@ -357,7 +407,8 @@ $('#out').addEventListener('touchend', () => {
   if (pos < -45) s.it.style.transform = 'translateX(-90px)'; else close(s.row);
 });
 
-$('#chips').onclick = e => { const b = e.target.closest('.chip'); if (b) { view.list = b.dataset.l; render(); } };
+$('#chips').onclick = e => { const b = e.target.closest('.chip'); if (b) { view.list = b.dataset.l; view.sub = 'all'; render(); } };
+$('#subchips').onclick = e => { const b = e.target.closest('.chip'); if (b) { view.sub = b.dataset.s; render(); } };
 $('#seg').onclick = e => { const b = e.target.closest('button'); if (b) { view.filter = b.dataset.f; render(); } };
 $('#q').oninput = e => { view.q = e.target.value; render(); };
 $('#btnClear').onclick = () => {
@@ -369,7 +420,7 @@ $('#btnClear').onclick = () => {
 // sheets
 function openSheet(id) { $('#bg').classList.add('open'); $(id).classList.add('open'); }
 function closeSheets() { $('#bg').classList.remove('open'); document.querySelectorAll('.sheet').forEach(s => s.classList.remove('open')); document.activeElement && document.activeElement.blur(); }
-$('#bg').onclick = closeSheets;
+$('#bg').onclick = () => { closeSheets(); render(); };
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => { closeSheets(); render(); });
 
 function setPri(p) { pri = p; document.querySelectorAll('#fPri button').forEach(b => b.classList.toggle('on', +b.dataset.p === p)); }
@@ -384,6 +435,7 @@ function openTask(t) {
   $('#fTime').value = t ? t.time || '' : '';
   $('#fList').innerHTML = S.lists.map(l => `<option value="${l.id}">${esc(l.name)}</option>`).join('');
   $('#fList').value = t ? t.list : (view.list !== 'all' ? view.list : S.lists[0].id);
+  fillSubs(t ? t.sub : (view.sub !== 'all' ? view.sub : ''));
   setPri(t ? t.pri : 0);
   $('#delTask').style.display = t ? '' : 'none';
   $('#save').disabled = !$('#fTitle').value.trim();
@@ -394,30 +446,57 @@ $('#fTitle').oninput = () => { $('#save').disabled = !$('#fTitle').value.trim();
 $('#fTitle').onkeydown = e => { if (e.key === 'Enter' && !$('#save').disabled) $('#save').click(); };
 $('#save').onclick = () => {
   const title = $('#fTitle').value.trim(); if (!title) return;
-  const data = { title, note: $('#fNote').value.trim(), date: $('#fDate').value, time: $('#fDate').value ? $('#fTime').value : '', list: $('#fList').value, pri };
+  const data = { title, note: $('#fNote').value.trim(), date: $('#fDate').value, time: $('#fDate').value ? $('#fTime').value : '', list: $('#fList').value, sub: $('#fSub').value, pri };
   if (editing) Object.assign(editing, data);
   else S.tasks.push({ id: uid(), done: false, created: Date.now(), ...data });
   save(); closeSheets(); render();
 };
 $('#delTask').onclick = () => { const id = editing.id; closeSheets(); removeTask(id); };
 $('#fab').onclick = () => openTask(null);
+function fillSubs(val) {
+  const subs = subsOf($('#fList').value);
+  $('#rowSub').style.display = subs.length ? '' : 'none';
+  $('#fSub').innerHTML = '<option value="">Без раздела</option>' + subs.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('');
+  $('#fSub').value = subs.some(x => x.id === val) ? val : '';
+}
+$('#fList').onchange = () => fillSubs('');
 
 // lists
 function renderLists() {
-  $('#listsBox').innerHTML = S.lists.map(l => `<div class="listrow"><span>${esc(l.name)}</span>${l.id === 'inbox' ? '' : `<button class="x" data-del="${l.id}">Удалить</button>`}</div>`).join('') +
+  $('#listsBox').innerHTML = S.lists.map(l => {
+    const subs = l.subs || [], open = openList === l.id;
+    return `<div class="lblock"><div class="listrow"><span>${esc(l.name)}</span>
+      <button class="tog" data-tog="${l.id}">${open ? 'Скрыть' : subs.length ? `Разделы ${subs.length}` : 'Разделы'}</button>
+      ${S.lists.length < 2 ? '' : `<button class="x" data-del="${l.id}">Удалить</button>`}</div>
+      ${open ? subs.map(x => `<div class="subrow"><span>${esc(x.name)}</span><button class="x" data-delsub="${x.id}" data-l="${l.id}">Удалить</button></div>`).join('') +
+        `<div class="addsub"><input id="newSub" type="text" placeholder="Новый раздел" maxlength="30" enterkeyhint="done"><button class="link" id="addSub" data-l="${l.id}">Добавить</button></div>` : ''}</div>`;
+  }).join('') +
     `<div class="addlist"><input id="newList" type="text" placeholder="Новый список" maxlength="40" enterkeyhint="done"><button class="link" id="addList">Добавить</button></div>`;
   const add = () => { const v = $('#newList').value.trim(); if (!v) return; S.lists.push({ id: uid(), name: v }); save(); renderLists(); };
   $('#addList').onclick = add;
   $('#newList').onkeydown = e => { if (e.key === 'Enter') add(); };
+  if ($('#addSub')) {
+    const addSub = () => { const v = $('#newSub').value.trim(); if (!v) return; const l = S.lists.find(x => x.id === openList); (l.subs = l.subs || []).push({ id: uid(), name: v }); save(); renderLists(); setTimeout(() => $('#newSub') && $('#newSub').focus(), 30); };
+    $('#addSub').onclick = addSub;
+    $('#newSub').onkeydown = e => { if (e.key === 'Enter') addSub(); };
+  }
 }
 $('#listsBox').addEventListener('click', e => {
-  const id = e.target.dataset && e.target.dataset.del; if (!id) return;
-  S.tasks.forEach(t => { if (t.list === id) t.list = 'inbox'; });
+  const d = e.target.dataset || {};
+  if (d.tog) { openList = openList === d.tog ? null : d.tog; renderLists(); return; }
+  if (d.delsub) {
+    const l = S.lists.find(x => x.id === d.l); l.subs = (l.subs || []).filter(x => x.id !== d.delsub);
+    S.tasks.forEach(t => { if (t.sub === d.delsub) delete t.sub; });
+    save(); renderLists(); return;
+  }
+  const id = d.del; if (!id) return;
+  if (S.lists.length < 2) return;
   S.lists = S.lists.filter(l => l.id !== id);
+  S.tasks.forEach(t => { if (t.list === id) { t.list = S.lists[0].id; delete t.sub; } });
   if (view.list === id) view.list = 'all';
   save(); renderLists();
 });
-$('#btnLists').onclick = () => { renderLists(); openSheet('#sheetLists'); };
+$('#btnLists').onclick = () => { openList = null; renderLists(); openSheet('#sheetLists'); };
 
 // refresh at midnight / when returning to the app
 document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
